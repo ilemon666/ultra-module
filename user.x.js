@@ -1,8 +1,14 @@
-// user.x.js v1.2.0
+// user.x.js v1.2.1
 // 单人影片目录 + PikPak 点播：目录来自你自己的服务，点播走 PikPak。
 // 服务地址不在文件里写死，装好后在模块设置里的“服务地址”自己填一次
 // （你的 Worker 地址）；填好打开一次列表，地址就记住了，详情页直接用。
 // 凭证（PikPak 授权）只存在你自己 Cloudflare 账号的 Secret 里，不进这个模块。
+// v1.2.1（2026-12-01）：
+//  - 4 个分区拆成 4 个独立的列表模块（最新 / 最多观看 / 评分最高 / 最多收藏）：
+//    v1.2.0 只留了一个“最新影片”模块，另外 3 个分区藏在 enumeration 参数里，
+//    Rex 不把 enumeration 参数当成单独的行显示，所以只看得到一个栏。改法和
+//    spade 那个一样：4 个模块各有自己的 functionName，底层共用一个 loadSection。
+//    服务端 /catalog 的 4 个 section 不变（latest / viewed / top / popular）。
 // v1.2.0（2026-12-01）：
 //  - 目录改走公开 JSON API 的 KV 索引：2057 部 MOVIE 里单人过滤后 2001 部，
 //    分区就是 4 种排序——最新 / 最多观看 / 评分最高 / 最多收藏，每页 20 部；
@@ -20,7 +26,7 @@
 var WidgetMetadata = {
   id: "user.x",
   title: "X",
-  version: "1.2.0",
+  version: "1.2.1",
   requiredVersion: "0.0.7",
   description: "单人影片目录 + PikPak 点播",
   globalParams: [
@@ -31,12 +37,24 @@ var WidgetMetadata = {
       id: "latest", title: "最新影片", functionName: "loadLatest", cacheDuration: 21600,
       params: [
         { name: "page", title: "页码", type: "page" },
-        { name: "section", title: "分区", type: "enumeration", value: "latest", enumOptions: [
-          { title: "最新", value: "latest" },
-          { title: "最多观看", value: "viewed" },
-          { title: "评分最高", value: "top" },
-          { title: "最多收藏", value: "popular" },
-        ] },
+      ],
+    },
+    {
+      id: "most_viewed", title: "最多观看", functionName: "loadMostViewed", cacheDuration: 86400,
+      params: [
+        { name: "page", title: "页码", type: "page" },
+      ],
+    },
+    {
+      id: "top_rated", title: "评分最高", functionName: "loadTopRated", cacheDuration: 86400,
+      params: [
+        { name: "page", title: "页码", type: "page" },
+      ],
+    },
+    {
+      id: "most_favorite", title: "最多收藏", functionName: "loadMostFavorite", cacheDuration: 86400,
+      params: [
+        { name: "page", title: "页码", type: "page" },
       ],
     },
     { id: "loadResource", title: "播放资源", functionName: "loadResource", type: "stream", cacheDuration: 60 },
@@ -86,17 +104,34 @@ async function getJson(url) {
   return d;
 }
 
-async function loadLatest(params) {
+// 4 个分区共用一个加载器，只换 section；各模块的 functionName 不同，
+// Rex 才会把它们当成 4 个单独的行显示。
+async function loadSection(params, section) {
   var b = base(params);
   try { Widget.storage.set("serviceBase", b); } catch (e) {}
   var page = parseInt(params.page || "1", 10);
   if (isNaN(page) || page < 1) page = 1;
-  var section = String(params.section || "latest");
   var url = b + "/catalog?section=" + encodeURIComponent(section) + "&page=" + page;
   var d = await getJson(url);
   if (!Array.isArray(d.items)) throw new Error("服务没给目录");
   if (!d.items.length) throw new Error("这一分区下暂无通过单人过滤的影片");
   return d.items.map(toItem);
+}
+
+async function loadLatest(params) {
+  return loadSection(params, "latest");
+}
+
+async function loadMostViewed(params) {
+  return loadSection(params, "viewed");
+}
+
+async function loadTopRated(params) {
+  return loadSection(params, "top");
+}
+
+async function loadMostFavorite(params) {
+  return loadSection(params, "popular");
 }
 
 async function search(params) {
