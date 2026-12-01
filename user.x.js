@@ -1,8 +1,15 @@
-// user.x.js v1.2.1
+// user.x.js v1.2.2
 // 单人影片目录 + PikPak 点播：目录来自你自己的服务，点播走 PikPak。
 // 服务地址不在文件里写死，装好后在模块设置里的“服务地址”自己填一次
 // （你的 Worker 地址）；填好打开一次列表，地址就记住了，详情页直接用。
 // 凭证（PikPak 授权）只存在你自己 Cloudflare 账号的 Secret 里，不进这个模块。
+// v1.2.2（2026-12-02）：
+//  - 失败占位卡：/stream 没给流时，简介最前面写清状态 + 下一步，不再只剩
+//    “未加载到相关资源”；播放资源失败时直接抛同一张卡。服务端同步升到 v1.2.1
+//    （统一错误码：DOWNLOADING/NO_MAGNET/PIKPAK_AUTH/PIKPAK_ERROR，带 nextStep）。
+//  - 魔法词诊断：搜索框输“检测”（或“诊断”“访问检测”）就返回一张健康卡——
+//    Worker 版本、PikPak 登录状态、库索引数量和更新时间、封面索引数，点卡片进
+//    详情看同一份。服务端 v1.2.1（/health 加诊断字段；流名带媒体标签）。
 // v1.2.1（2026-12-01）：
 //  - 4 个分区拆成 4 个独立的列表模块（最新 / 最多观看 / 评分最高 / 最多收藏）：
 //    v1.2.0 只留了一个“最新影片”模块，另外 3 个分区藏在 enumeration 参数里，
@@ -26,7 +33,7 @@
 var WidgetMetadata = {
   id: "user.x",
   title: "X",
-  version: "1.2.1",
+  version: "1.2.2",
   requiredVersion: "0.0.7",
   description: "单人影片目录 + PikPak 点播",
   globalParams: [
@@ -134,11 +141,61 @@ async function loadMostFavorite(params) {
   return loadSection(params, "popular");
 }
 
+// 失败占位卡（v1.2.2，抄 Catpaw 的做法）：/stream 没给流的时候，
+// 不留空白“未加载到相关资源”，而是在简介最前面写清状态 + 下一步。
+// 旧服务没给 code/message/nextStep 时用本地文案兜底。
+function statusCard(s) {
+  var message = s.message;
+  var nextStep = s.nextStep;
+  if (!message) {
+    if (s.status === "downloading") message = "正在转存 PikPak。";
+    else if (s.status === "filtered") message = "这部不是单人内容，已按要求过滤。";
+    else if (s.status === "not_found") message = "没找到这部的磁力。";
+    else if (s.status === "error") message = "服务出错了。";
+  }
+  if (!nextStep) {
+    if (s.status === "downloading") nextStep = "约 2–5 分钟后重新打开本页就播。";
+    else if (s.status === "filtered") nextStep = "这是按你的要求过滤掉的非单人内容。";
+    else if (s.status === "not_found") nextStep = "可以换个标题再搜，或等种子出现。";
+    else if (s.status === "error") nextStep = "稍后再点一次。";
+  }
+  return "状态：" + (message || "未知状态。") + "\n下一步：" + (nextStep || "稍后再点一次。");
+}
+
+// 诊断卡（v1.2.2）：把 /health 的 JSON 翻译成一眼能看懂的卡片。
+function diagCard(h) {
+  var pik = h.pikpak === "ok" ? "正常"
+    : h.pikpak === "auth_failed" ? "已失效（打开 /oauth/start 重新授权）" : "异常";
+  var libCount = (h.lib && typeof h.lib.count === "number") ? h.lib.count + " 部" : "未知";
+  var upd = "";
+  if (h.lib && h.lib.updatedAt) {
+    var d = new Date(h.lib.updatedAt);
+    upd = "（更新于 " + d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0")
+      + " " + String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0") + "）";
+  }
+  var posters = (typeof h.posters === "number") ? h.posters + " 张" : "未知";
+  var lines = "版本：" + (h.version || "?")
+    + "\nPikPak 登录：" + pik
+    + "\n库索引：" + libCount + upd
+    + "\n封面索引：" + posters;
+  return {
+    id: "diag:health", type: "url", link: "diag:health",
+    title: "服务状态" + (h.pikpak === "ok" ? " · 正常" : " · 有问题"),
+    subtitle: "PikPak 登录" + (h.pikpak === "ok" ? "正常" : "已失效") + " · 库 " + libCount,
+    description: lines, posterPath: "", releaseDate: "",
+  };
+}
+
 async function search(params) {
   var b = base(params);
   try { Widget.storage.set("serviceBase", b); } catch (e) {}
   var kw = String(params.keyword || "").trim();
   if (!kw) return [];
+  // 魔法词：搜“检测”不搜片，直接出健康卡。
+  if (kw === "检测" || kw === "诊断" || kw === "访问检测") {
+    var h = await getJson(b + "/health");
+    return [diagCard(h)];
+  }
   var page = parseInt(params.page || "1", 10);
   if (isNaN(page) || page < 1) page = 1;
   var url = b + "/search?q=" + encodeURIComponent(kw) + "&page=" + page;
@@ -154,6 +211,11 @@ async function loadDetail(link) {
   var b = Widget.storage.get("serviceBase") || "";
   if (!b) throw new Error("先打开一次最新影片列表（服务地址存在模块设置里），再点详情");
   b = b.replace(/\/+$/, "");
+  // 诊断卡点进来：直接显示健康卡，不走 /scene。
+  if (link === "diag:health") {
+    var h = await getJson(b + "/health");
+    return diagCard(h);
+  }
   var d = await getJson(b + "/scene?u=" + encodeURIComponent(link));
   var item = {
     id: d.id || link, type: "url", link: d.url || link,
@@ -173,15 +235,13 @@ async function loadDetail(link) {
       if (u.charAt(0) === "/") u = b + u;
       item.videoUrl = freshPlayUrl(u);
       if (s.streams[0].name) item.subtitle = (item.subtitle ? item.subtitle + " · " : "") + s.streams[0].name;
-    } else if (s.status === "downloading") {
-      item.description = "正在转存 PikPak，约 2–5 分钟后重新打开本页就播。" + (item.description ? "\n" + item.description : "");
-    } else if (s.status === "filtered") {
-      item.description = "这部不是单人内容，已按要求过滤。" + (item.description ? "\n" + item.description : "");
-    } else if (s.status === "not_found") {
-      item.description = "没找到这部的磁力。" + (item.description ? "\n" + item.description : "");
+    } else if (s.status) {
+      item.description = statusCard(s) + (item.description ? "\n" + item.description : "");
     }
   } catch (e) {
-    // 流状态查不到也不影响看详情；播放键等下次打开时再试。
+    // 流状态查不到也写进简介，不留空白；播放键等下次打开时再试。
+    item.description = "状态：暂时查不到这部的流状态。\n下一步：" + (e && e.message ? String(e.message) : "重新打开本页再试一次。")
+      + (item.description ? "\n" + item.description : "");
   }
   return item;
 }
@@ -206,14 +266,6 @@ async function loadResource(params) {
       };
     });
   }
-  if (d.status === "downloading") {
-    throw new Error(d.message || "正在转存 PikPak，约 2–5 分钟后再点一次就播。");
-  }
-  if (d.status === "filtered") {
-    throw new Error(d.message || "这部不是单人内容，已按要求过滤。");
-  }
-  if (d.status === "not_found") {
-    throw new Error(d.message || "没找到这部的磁力。");
-  }
-  throw new Error((d && d.message) || "服务没给出流。");
+  if (d.status) throw new Error(statusCard(d));
+  throw new Error("服务没给出流。");
 }
