@@ -1,8 +1,15 @@
-// user.x.js v1.2.4
+// user.x.js v1.2.5
 // 单人影片目录 + PikPak 点播：目录来自你自己的服务，点播走 PikPak。
 // 服务地址不在文件里写死，装好后在模块设置里的“服务地址”自己填一次
 // （你的 Worker 地址）；填好打开一次列表，地址就记住了，详情页直接用。
 // 凭证（PikPak 授权）只存在你自己 Cloudflare 账号的 Secret 里，不进这个模块。
+// v1.2.5（2026-12-02）：loadResource 非 ready 不再 throw，返回一条占位流卡
+//    （抄 Catpaw：全部线路失败时不抛错，返回带原因+下一步的卡片；url 留空 ""，
+//    是 Catpaw 已解密文件里的原样做法）。没下过的片打开详情页时转存其实已经
+//    开始了，以前界面上只显示 Rex 自带的“未加载到相关资源”，现在显示
+//    “正在转存 · 约 2–5 分钟后可播”。文案按实话写：转存是打开详情页时 Rex
+//    调 loadResource 触发的，不写“点播放开始转存”。与 Watch v1.3.2 /
+//    spade v1.2.9 的 loadResource 逻辑一致。
 // v1.2.4（2026-12-02）：loadResource 只认自家编号（x:）：Rex 开详情页会问遍
 //    所有已装流模块，别家链接进来直接拒，不问 Worker、不触发下载。抄
 //    comet-lite v1.1.2。2026-12-02 串台：X 拿 Watch 的 w: 链接去问 X Worker
@@ -39,7 +46,7 @@
 var WidgetMetadata = {
   id: "user.x",
   title: "X",
-  version: "1.2.4",
+  version: "1.2.5",
   requiredVersion: "0.0.7",
   description: "单人影片目录 + PikPak 点播",
   globalParams: [
@@ -166,6 +173,34 @@ function statusCard(s) {
     else if (s.status === "error") nextStep = "稍后再点一次。";
   }
   return "状态：" + (message || "未知状态。") + "\n下一步：" + (nextStep || "稍后再点一次。");
+}
+
+// 占位流卡（v1.2.5，抄 Catpaw）：loadResource 非 ready 时不抛错，返回一条带
+// 原因+下一步的卡片，Rex 的资源区就显示它，而不是自带的“未加载到相关资源”。
+// url 留空 ""——Catpaw 已解密文件里的原样做法（{name, description, url:""}），
+// 这张卡点不了播，只当状态卡看。没下过的片打开详情页时转存已经开始了，
+// 卡片按实际行为写，不写“点播放开始转存”。与 Watch v1.3.2 / spade v1.2.9 一致。
+function placeholderCard(s) {
+  var st = String((s && s.status) || "");
+  var code = String((s && s.code) || "");
+  if (st === "downloading") {
+    return { name: "正在转存 · 约 2–5 分钟后可播", url: "",
+      description: "状态：正在转存云端，打开本页时已开始。\n下一步：约 2–5 分钟后重新打开本页就播。" };
+  }
+  if (st === "not_started") {
+    return { name: "还没开始转存", url: "",
+      description: "状态：还没开始转存。\n下一步：打开本页时已开始转存，约 2–5 分钟后重新打开本页就播。" };
+  }
+  if (st === "not_found" && code === "NO_VIDEO") {
+    return { name: "这是写真，没有视频", url: "", description: statusCard(s) };
+  }
+  if (st === "not_found") {
+    return { name: "没找到磁力", url: "", description: statusCard(s) };
+  }
+  if (st === "error") {
+    return { name: "服务出错了", url: "", description: statusCard(s) };
+  }
+  return { name: "暂时没有可播的流", url: "", description: statusCard(s) };
 }
 
 // 诊断卡（v1.2.2）：把 /health 的 JSON 翻译成一眼能看懂的卡片。
@@ -337,6 +372,7 @@ async function loadResource(params) {
       };
     });
   }
-  if (d.status) throw new Error(statusCard(d));
-  throw new Error("服务没给出流。");
+  // 非 ready 不抛错（v1.2.5）：返回占位流卡，Rex 资源区显示状态+下一步，
+  // 而不是自带的“未加载到相关资源”。url 留空是 Catpaw 的原样做法。
+  return [placeholderCard(d)];
 }
