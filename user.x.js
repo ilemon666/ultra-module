@@ -1,8 +1,14 @@
-// user.x.js v1.2.2
+// user.x.js v1.2.4
 // 单人影片目录 + PikPak 点播：目录来自你自己的服务，点播走 PikPak。
 // 服务地址不在文件里写死，装好后在模块设置里的“服务地址”自己填一次
 // （你的 Worker 地址）；填好打开一次列表，地址就记住了，详情页直接用。
 // 凭证（PikPak 授权）只存在你自己 Cloudflare 账号的 Secret 里，不进这个模块。
+// v1.2.4（2026-12-02）：loadResource 只认自家编号（x:）：Rex 开详情页会问遍
+//    所有已装流模块，别家链接进来直接拒，不问 Worker、不触发下载。抄
+//    comet-lite v1.1.2。2026-12-02 串台：X 拿 Watch 的 w: 链接去问 X Worker
+//    并下了 I'm Filming Myself For You。
+// v1.2.3（2026-12-01）：详情页加模特卡 + 她的其他作品，点卡进她的全部作品页
+//    （20 部一页，末尾“下一页”）；服务端同步升到 v1.2.2（/catalog?model=）。
 // v1.2.2（2026-12-02）：
 //  - 失败占位卡：/stream 没给流时，简介最前面写清状态 + 下一步，不再只剩
 //    “未加载到相关资源”；播放资源失败时直接抛同一张卡。服务端同步升到 v1.2.1
@@ -33,7 +39,7 @@
 var WidgetMetadata = {
   id: "user.x",
   title: "X",
-  version: "1.2.3",
+  version: "1.2.4",
   requiredVersion: "0.0.7",
   description: "单人影片目录 + PikPak 点播",
   globalParams: [
@@ -311,6 +317,10 @@ async function loadResource(params) {
   var b = base(params);
   var link = String(params.link || params.id || "");
   if (!link) throw new Error("没有影片地址");
+  // 只认自家编号：Rex 开详情页会问遍所有已装流模块，别家链接进来直接拒，
+  // 不问 Worker、不触发任何下载。2026-12-02 串台：X 拿 Watch 的 w: 链接
+  // 去问 X Worker 并下了 I'm Filming Myself For You；修法抄 comet-lite v1.1.2。
+  if (link.indexOf("x:") !== 0) throw new Error("这部不是 X 的影片，X 找不到流");
   // 把服务地址记下来给 loadDetail 用（它收不到 params）
   try { Widget.storage.set("serviceBase", b); } catch (e) {}
   var url = b + "/stream?u=" + encodeURIComponent(link);
