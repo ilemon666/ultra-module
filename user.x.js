@@ -1,15 +1,27 @@
-// user.x.js v1.2.5
+// user.x.js v1.2.6
 // 单人影片目录 + PikPak 点播：目录来自你自己的服务，点播走 PikPak。
 // 服务地址不在文件里写死，装好后在模块设置里的“服务地址”自己填一次
 // （你的 Worker 地址）；填好打开一次列表，地址就记住了，详情页直接用。
 // 凭证（PikPak 授权）只存在你自己 Cloudflare 账号的 Secret 里，不进这个模块。
-// v1.2.5（2026-12-02）：loadResource 非 ready 不再 throw，返回一条占位流卡
-//    （抄 Catpaw：全部线路失败时不抛错，返回带原因+下一步的卡片；url 留空 ""，
-//    是 Catpaw 已解密文件里的原样做法）。没下过的片打开详情页时转存其实已经
-//    开始了，以前界面上只显示 Rex 自带的“未加载到相关资源”，现在显示
-//    “正在转存 · 约 2–5 分钟后可播”。文案按实话写：转存是打开详情页时 Rex
-//    调 loadResource 触发的，不写“点播放开始转存”。与 Watch v1.3.2 /
-//    spade v1.2.9 的 loadResource 逻辑一致。
+// v1.2.6（2026-12-03）：按 Watch v1.4.3 标准同步（用户指令“以 Watch
+//    v1.4.3 为标准，到 metart 和 x 的旁聊各自更新模块，做到功能同步”）：
+//  - 四个分区都加年份筛选 period（最新/2026…2016，抄 Watch v1.3.5 的
+//    写法；服务端 v1.2.3 同步支持 /catalog?period=YYYY）。
+//  - 详情只看，点播放才下载（抄 Watch v1.3.0）：loadDetail 再也不调无
+//    peek 的 /stream，只调 /scene + /stream?peek=1（只读，只查库）；
+//    ready 才挂 videoUrl，没 ready 在简介末尾加一行 peek 到的实时状态。
+//    下载只在 loadResource（调写路径 /stream）。
+//  - 删占位流卡（抄 Watch v1.3.3 的回滚：真机证实 Rex 不渲染 url:"" 的
+//    流卡，占位卡等于没加）：placeholderCard 函数整个删掉，loadResource
+//    非 ready 恢复 throw；cacheDuration 60 秒改成 10 秒。
+//  - 详情页干净（抄 Watch v1.4.3）：genreItems 只有 tags；模特放
+//    peoples（纯名字）；relatedItems 只放她别的作品（最多 9 部）。
+//    删掉 relatedItems 里“全部作品 · N 部”的模特卡——Watch 同款卡在真机
+//    上已证实是坏的（点开变视频详情页，不是作品列表），Watch v1.4.3
+//    已经把它删了；模特作品页（loadModelPage）本身留着，peoples 的
+//    model: 链接还能进。
+//  - 副标题确认：列表和详情都已经是完整日期“模特 · YYYY-MM-DD”，不用改。
+//  - 跨模块守卫确认：loadResource 只认 x: 前缀（v1.2.4 已有），还在。
 // v1.2.4（2026-12-02）：loadResource 只认自家编号（x:）：Rex 开详情页会问遍
 //    所有已装流模块，别家链接进来直接拒，不问 Worker、不触发下载。抄
 //    comet-lite v1.1.2。2026-12-02 串台：X 拿 Watch 的 w: 链接去问 X Worker
@@ -46,7 +58,7 @@
 var WidgetMetadata = {
   id: "user.x",
   title: "X",
-  version: "1.2.5",
+  version: "1.2.6",
   requiredVersion: "0.0.7",
   description: "单人影片目录 + PikPak 点播",
   globalParams: [
@@ -57,27 +69,83 @@ var WidgetMetadata = {
       id: "latest", title: "最新影片", functionName: "loadLatest", cacheDuration: 21600,
       params: [
         { name: "page", title: "页码", type: "page" },
+        { name: "period", title: "年份", type: "enumeration", value: "latest", enumOptions: [
+          { title: "最新", value: "latest" },
+          { title: "2026", value: "2026" },
+          { title: "2025", value: "2025" },
+          { title: "2024", value: "2024" },
+          { title: "2023", value: "2023" },
+          { title: "2022", value: "2022" },
+          { title: "2021", value: "2021" },
+          { title: "2020", value: "2020" },
+          { title: "2019", value: "2019" },
+          { title: "2018", value: "2018" },
+          { title: "2017", value: "2017" },
+          { title: "2016", value: "2016" },
+        ] },
       ],
     },
     {
       id: "most_viewed", title: "最多观看", functionName: "loadMostViewed", cacheDuration: 86400,
       params: [
         { name: "page", title: "页码", type: "page" },
+        { name: "period", title: "年份", type: "enumeration", value: "latest", enumOptions: [
+          { title: "最新", value: "latest" },
+          { title: "2026", value: "2026" },
+          { title: "2025", value: "2025" },
+          { title: "2024", value: "2024" },
+          { title: "2023", value: "2023" },
+          { title: "2022", value: "2022" },
+          { title: "2021", value: "2021" },
+          { title: "2020", value: "2020" },
+          { title: "2019", value: "2019" },
+          { title: "2018", value: "2018" },
+          { title: "2017", value: "2017" },
+          { title: "2016", value: "2016" },
+        ] },
       ],
     },
     {
       id: "top_rated", title: "评分最高", functionName: "loadTopRated", cacheDuration: 86400,
       params: [
         { name: "page", title: "页码", type: "page" },
+        { name: "period", title: "年份", type: "enumeration", value: "latest", enumOptions: [
+          { title: "最新", value: "latest" },
+          { title: "2026", value: "2026" },
+          { title: "2025", value: "2025" },
+          { title: "2024", value: "2024" },
+          { title: "2023", value: "2023" },
+          { title: "2022", value: "2022" },
+          { title: "2021", value: "2021" },
+          { title: "2020", value: "2020" },
+          { title: "2019", value: "2019" },
+          { title: "2018", value: "2018" },
+          { title: "2017", value: "2017" },
+          { title: "2016", value: "2016" },
+        ] },
       ],
     },
     {
       id: "most_favorite", title: "最多收藏", functionName: "loadMostFavorite", cacheDuration: 86400,
       params: [
         { name: "page", title: "页码", type: "page" },
+        { name: "period", title: "年份", type: "enumeration", value: "latest", enumOptions: [
+          { title: "最新", value: "latest" },
+          { title: "2026", value: "2026" },
+          { title: "2025", value: "2025" },
+          { title: "2024", value: "2024" },
+          { title: "2023", value: "2023" },
+          { title: "2022", value: "2022" },
+          { title: "2021", value: "2021" },
+          { title: "2020", value: "2020" },
+          { title: "2019", value: "2019" },
+          { title: "2018", value: "2018" },
+          { title: "2017", value: "2017" },
+          { title: "2016", value: "2016" },
+        ] },
       ],
     },
-    { id: "loadResource", title: "播放资源", functionName: "loadResource", type: "stream", cacheDuration: 60 },
+    { id: "loadResource", title: "播放资源", functionName: "loadResource", type: "stream", cacheDuration: 10 },
   ],
   search: {
     id: "search", title: "搜索", functionName: "search",
@@ -126,12 +194,14 @@ async function getJson(url) {
 
 // 4 个分区共用一个加载器，只换 section；各模块的 functionName 不同，
 // Rex 才会把它们当成 4 个单独的行显示。
+// v1.2.6：四个分区都加了年份筛选（period，latest 或 YYYY），抄 Watch v1.3.5。
 async function loadSection(params, section) {
   var b = base(params);
   try { Widget.storage.set("serviceBase", b); } catch (e) {}
   var page = parseInt(params.page || "1", 10);
   if (isNaN(page) || page < 1) page = 1;
-  var url = b + "/catalog?section=" + encodeURIComponent(section) + "&page=" + page;
+  var period = String(params.period || "latest");
+  var url = b + "/catalog?section=" + encodeURIComponent(section) + "&period=" + encodeURIComponent(period) + "&page=" + page;
   var d = await getJson(url);
   if (!Array.isArray(d.items)) throw new Error("服务没给目录");
   if (!d.items.length) throw new Error("这一分区下暂无通过单人过滤的影片");
@@ -173,34 +243,6 @@ function statusCard(s) {
     else if (s.status === "error") nextStep = "稍后再点一次。";
   }
   return "状态：" + (message || "未知状态。") + "\n下一步：" + (nextStep || "稍后再点一次。");
-}
-
-// 占位流卡（v1.2.5，抄 Catpaw）：loadResource 非 ready 时不抛错，返回一条带
-// 原因+下一步的卡片，Rex 的资源区就显示它，而不是自带的“未加载到相关资源”。
-// url 留空 ""——Catpaw 已解密文件里的原样做法（{name, description, url:""}），
-// 这张卡点不了播，只当状态卡看。没下过的片打开详情页时转存已经开始了，
-// 卡片按实际行为写，不写“点播放开始转存”。与 Watch v1.3.2 / spade v1.2.9 一致。
-function placeholderCard(s) {
-  var st = String((s && s.status) || "");
-  var code = String((s && s.code) || "");
-  if (st === "downloading") {
-    return { name: "正在转存 · 约 2–5 分钟后可播", url: "",
-      description: "状态：正在转存云端，打开本页时已开始。\n下一步：约 2–5 分钟后重新打开本页就播。" };
-  }
-  if (st === "not_started") {
-    return { name: "还没开始转存", url: "",
-      description: "状态：还没开始转存。\n下一步：打开本页时已开始转存，约 2–5 分钟后重新打开本页就播。" };
-  }
-  if (st === "not_found" && code === "NO_VIDEO") {
-    return { name: "这是写真，没有视频", url: "", description: statusCard(s) };
-  }
-  if (st === "not_found") {
-    return { name: "没找到磁力", url: "", description: statusCard(s) };
-  }
-  if (st === "error") {
-    return { name: "服务出错了", url: "", description: statusCard(s) };
-  }
-  return { name: "暂时没有可播的流", url: "", description: statusCard(s) };
 }
 
 // 诊断卡（v1.2.2）：把 /health 的 JSON 翻译成一眼能看懂的卡片。
@@ -246,6 +288,20 @@ async function search(params) {
   return d.items.map(toItem);
 }
 
+// 详情页简介里的转存提示（v1.2.6，抄 Watch v1.3.2 的做法、按 X 的实话改写）：
+// 按 peek 到的实时状态写实话。详情只看不下，打开本页不再触发转存，所以
+// downloading 是之前点播放时开始的，not_started 是还没点过播放。
+function detailHint(s) {
+  var st = String((s && s.status) || "");
+  if (st === "downloading") {
+    return "状态：正在转存云端。\n下一步：约 2–5 分钟后重新打开本页就播。";
+  }
+  if (st === "not_started") {
+    return "状态：还没开始转存。\n下一步：点播放开始转存，约 2–5 分钟后可播。";
+  }
+  return statusCard(s);
+}
+
 async function loadDetail(link) {
   // loadDetail 只收到 link 字符串；服务地址从模块设置里读不到，这里先从缓存里取
   // （打开一次列表时存的）；取不到就提示先打开列表。
@@ -270,49 +326,59 @@ async function loadDetail(link) {
     posterPath: d.poster || "",
     releaseDate: d.date || "",
   };
-  // 详情页就是播放入口：查一下这部在 PikPak 里好了没。好了就把直链挂成 videoUrl，
-  // 播放器会直接给播放键；还没好就把状态写进简介，重新打开本页时会再查。
-  // 注意：打开详情页会触发新片的转存（和第一次点播放是一回事）。
+  // tags 做成 genreItems（原样全上，不过滤；服务端 v1.2.3 起 /scene 回 tags）。
+  // v1.2.6：按 Watch v1.4.3 的干净状态，这里只有 tags，没有模特名标签。
+  if (Array.isArray(d.tags) && d.tags.length) {
+    item.genreItems = d.tags.map(function (t) {
+      return { id: String(t), title: String(t) };
+    });
+  }
+  // 模特放 peoples，不放 relatedItems——放 relatedItems 会被 Rex 渲染成
+  // “暂无评分”的人物卡，作品数被盖住。avatar 用封面。抄 Watch v1.3.0。
+  var mSlug0 = String(d.model || "").trim().toLowerCase();
+  if (mSlug0) {
+    item.peoples = [{
+      id: "model:" + mSlug0, link: "model:" + mSlug0,
+      title: d.modelName || d.model || mSlug0,
+      avatar: d.poster || "", role: "模特",
+    }];
+  }
+  // v1.2.6 详情只看不下（抄 Watch v1.3.0）：只调只读 peek 看这部在云端好了没，
+  // 绝不调无 peek 的 /stream（那会触发新片转存）。ready 才挂 videoUrl；没 ready
+  // 就不挂，在简介末尾加一行 peek 到的实时状态。下载只在点播放时走 loadResource。
+  // peek 查不到也不影响详情页本身（try 包住，什么都不写）。
   try {
-    var s = await getJson(b + "/stream?u=" + encodeURIComponent(link));
+    var s = await getJson(b + "/stream?u=" + encodeURIComponent(link) + "&peek=1");
     if (s.status === "ready" && Array.isArray(s.streams) && s.streams.length) {
       var u = String(s.streams[0].url || "");
       if (u.charAt(0) === "/") u = b + u;
       item.videoUrl = freshPlayUrl(u);
       if (s.streams[0].name) item.subtitle = (item.subtitle ? item.subtitle + " · " : "") + s.streams[0].name;
     } else if (s.status) {
-      item.description = statusCard(s) + (item.description ? "\n" + item.description : "");
+      item.description = (item.description ? item.description + "\n" : "")
+        + detailHint(s);
     }
-  } catch (e) {
-    // 流状态查不到也写进简介，不留空白；播放键等下次打开时再试。
-    item.description = "状态：暂时查不到这部的流状态。\n下一步：" + (e && e.message ? String(e.message) : "重新打开本页再试一次。")
-      + (item.description ? "\n" + item.description : "");
-  }
-  // 模特入口（v1.2.3）：详情页下面挂模特卡 + 她别的作品。点模特卡进她的全部作品。
-  // 查不到也不影响详情页本身（try 包住）。
+  } catch (e) { /* peek 查不到不影响详情页，播放时再由 loadResource 查 */ }
+  // 相似作品：只放她别的作品（最多 9 部）。v1.2.3 的“全部作品 · N 部”模特卡已删
+  // （v1.2.6）：Watch 同款卡在真机上已证实是坏的——Rex 不接受从 relatedItems
+  // 点进来的 albumList，会把它硬渲染成一部视频的详情页，所以相关行里放列表
+  // 入口走不通；Watch v1.4.3 已经把它删了。模特作品页（loadModelPage）本身
+  // 留着，peoples 的 model: 链接还能进。
   try {
     var mSlug = String(d.model || "").trim().toLowerCase();
     if (mSlug) {
       var mCat = await getJson(b + "/catalog?model=" + encodeURIComponent(mSlug) + "&page=1");
       if (mCat && Array.isArray(mCat.items) && mCat.items.length) {
-        var mTotal = mCat.total || mCat.items.length;
-        var mName = (mCat.items[0] && (mCat.items[0].modelName || mCat.items[0].model)) || d.modelName || mSlug;
-        var person = {
-          id: "model:" + mSlug, type: "person", mediaType: "person",
-          link: "model:" + mSlug, title: mName, name: mName,
-          subtitle: "全部作品 · " + mTotal + " 部",
-          avatar: d.poster || "", avatarUrl: d.poster || "", posterPath: d.poster || "",
-        };
-        var rel = [person];
-        for (var ri = 0; ri < mCat.items.length && rel.length < 10; ri++) {
+        var rel = [];
+        for (var ri = 0; ri < mCat.items.length && rel.length < 9; ri++) {
           var rc = mCat.items[ri];
           if (String(rc.url || rc.id || "") === String(d.url || link)) continue;
           rel.push(toItem(rc));
         }
-        item.relatedItems = rel;
+        if (rel.length) item.relatedItems = rel;
       }
     }
-  } catch (e) { /* 模特栏失败不影响详情页 */ }
+  } catch (e) { /* 相似作品失败不影响详情页 */ }
   return item;
 }
 
@@ -372,7 +438,8 @@ async function loadResource(params) {
       };
     });
   }
-  // 非 ready 不抛错（v1.2.5）：返回占位流卡，Rex 资源区显示状态+下一步，
-  // 而不是自带的“未加载到相关资源”。url 留空是 Catpaw 的原样做法。
-  return [placeholderCard(d)];
+  // 非 ready 恢复 v1.2.4 之前的 throw（v1.2.6，抄 Watch v1.3.3 的回滚：真机证实
+  // Rex 不渲染 url:"" 的流卡，占位卡等于没加）。文案是 statusCard 的状态+下一步。
+  if (d.status) throw new Error(statusCard(d));
+  throw new Error("服务没给出流。");
 }
